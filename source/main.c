@@ -174,35 +174,92 @@ static void wheel(int cx, int cy, int r, u16 c) {
     }
 }
 
+/* ---------- car sprites ---------- */
+enum { P_NONE, P_OUT, P_BODY, P_LIGHT, P_DARK, P_GLASS, P_SHINE,
+       P_TIRE, P_RIM, P_HUB, P_LAMP, P_TAIL };
+static u8 pix[25][50];
+
+static void box(int x, int y, int w, int h, int c) {
+    for (int j = y; j < y + h; j++)
+        for (int i = x; i < x + w; i++)
+            if (i >= -1 && i < 49 && j >= -1 && j < 24) pix[j+1][i+1] = c;
+}
+
+static void disc(int cx, int cy, int r, int c, int maxY) {
+    for (int dy = -r; dy <= r && cy + dy <= maxY; dy++)
+        for (int dx = -r; dx <= r; dx++)
+            if (dx*dx + dy*dy <= r*r + r) box(cx + dx, cy + dy, 1, 1, c);
+}
+
 static void drawCar(int x, int y, int s, int m, u16 body) {
     Shape p = shape[m];
-    int h = p.rh * s, top = y + 8*s - h;
-    for (int i = 0; i < h; i++) {          // sloped cabin
+    int h = p.rh;
+    memset(pix, P_NONE, sizeof pix);
+
+    for (int i = 0; i < h; i++) {                 // cabin and windows
         int t = h - 1 - i;
-        int left = p.rx*s + p.rs*s*t/h, right = (p.rx + p.rw)*s - p.fs*s*t/h;
-        rect(x + left, top + i, right - left, 1, body);
-        if (i >= s && i < h - s)           // windows
-            rect(x + left + 2*s, top + i, right - left - 4*s, 1, COL(18,26,31));
+        int left = p.rx + p.rs*t/h, right = p.rx + p.rw - p.fs*t/h;
+        box(left, 8 - h + i, right - left, 1, i == 0 ? P_LIGHT : P_BODY);
+        if (i >= 1 && i < h - 1)
+            for (int gx = left + 2; gx < right - 2; gx++)
+                box(gx, 8 - h + i, 1, 1, (gx + i) % 11 < 2 ? P_SHINE : P_GLASS);
     }
-    rect(x + (p.rx + p.rw/2)*s, top, 2*s, h, body);   // door pillar
-    for (int i = 0; i < 10*s; i++) {       // lower body with shaped nose
-        int cut = i < p.nose*s ? (p.nose*s - i) * 2 : 0;
-        rect(x, y + 8*s + i, 48*s - cut, 1, body);
+    box(p.rx + p.rw/2, 8 - h, 2, h, P_BODY);      // door pillar
+
+    for (int i = 0; i < 10; i++) {                // shaded lower body
+        int cut = i < p.nose ? (p.nose - i)*2 : 0;
+        box(0, 8 + i, 48 - cut, 1, i < 2 ? P_LIGHT : i < 6 ? P_BODY : P_DARK);
     }
-    rect(x, y + 15*s, 48*s, s, COL(3,3,3));                      // trim line
-    rect(x + 45*s, y + (9 + p.nose)*s, 3*s, 2*s, COL(31,31,20)); // headlight
-    rect(x, y + 10*s, 2*s, 3*s, COL(31,0,0));                    // tail light
+    box(p.rx + 3, 9, 1, 7, P_DARK);               // door lines
+    box(p.rx + p.rw/2 + 2, 9, 1, 7, P_DARK);
+    box(p.rx + p.rw/2 - 2, 11, 3, 1, P_OUT);      // handle
+    box(44, 9 + p.nose, 4, 2, P_LAMP);
+    box(0, 10, 2, 3, P_TAIL);
+    box(0, 15, 3, 2, P_OUT);                      // bumpers
+    box(44, 15, 4, 2, P_OUT);
+
     if (p.wing) {
         int up = p.wing == 2 ? 4 : 2;
-        rect(x + s, y + (8 - up)*s, 2*s, up*s, COL(3,3,3));
-        rect(x, y + (8 - up)*s, 8*s, s, body);
+        box(1, 8 - up, 2, up, P_OUT);
+        box(0, 8 - up, 8, 1, P_LIGHT);
     }
-    if (p.scoop) rect(x + 36*s, y + 6*s, 6*s, 2*s, COL(3,3,3));
-    for (int i = 0; i < 2; i++) {
-        int cx = x + (i ? 37 : 10)*s;
-        wheel(cx, y + 17*s, 5*s, COL(2,2,2));
-        wheel(cx, y + 17*s, 2*s, COL(22,22,22));
+    if (p.scoop) box(36, 6, 6, 2, P_DARK);
+
+    for (int i = 0; i < 2; i++) {                 // wheels
+        int cx = i ? 37 : 10;
+        disc(cx, 17, 6, P_OUT, 17);               // arch
+        disc(cx, 17, 5, P_TIRE, 23);
+        disc(cx, 17, 3, P_RIM, 23);
+        for (int d = -2; d <= 2; d += 4) {        // spoke gaps
+            box(cx + d, 17 + d, 1, 1, P_TIRE);
+            box(cx + d, 17 - d, 1, 1, P_TIRE);
+        }
+        box(cx, 17, 1, 1, P_HUB);
     }
+
+    for (int j = 0; j < 25; j++)                  // black outline
+        for (int i = 0; i < 50; i++)
+            if (pix[j][i] == P_NONE &&
+                ((i > 0 && pix[j][i-1] > P_OUT) || (i < 49 && pix[j][i+1] > P_OUT) ||
+                 (j > 0 && pix[j-1][i] > P_OUT) || (j < 24 && pix[j+1][i] > P_OUT)))
+                pix[j][i] = P_OUT;
+
+    int r = body & 31, g = (body >> 5) & 31, b = (body >> 10) & 31;
+    u16 colors[] = {
+        0, COL(1,1,2), body,
+        COL((r+31)/2, (g+31)/2, (b+31)/2),
+        COL(r*3/5, g*3/5, b*3/5),
+        COL(6,12,20), COL(20,28,31), COL(4,4,5),
+        COL(23,23,25), COL(31,24,0), COL(31,31,20), COL(31,2,2),
+    };
+
+    for (int j = 0; j < 25; j++)                  // draw runs of one color
+        for (int i = 0; i < 50; ) {
+            int c = pix[j][i], n = 1;
+            while (i + n < 50 && pix[j][i+n] == c) n++;
+            if (c) rect(x + (i-1)*s, y + (j-1)*s, n*s, s, colors[c]);
+            i += n;
+        }
 }
 
 static void bigText(int x, int y, int s, const char *text, u16 c) {
