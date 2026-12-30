@@ -1,11 +1,17 @@
 #include <nds.h>
+#include <fat.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define COL(r,g,b) (RGB15(r,g,b) | BIT(15))
 #define METER 55296   // distance units per meter
 #define CARS 20
 #define PARTS 12
+#define SLOT_PRICE 200
+#define SAVE_FILE "/car-saves/save.dat"
+#define TEMP_FILE "/car-saves/save.tmp"
+#define MAGIC 0x52444C31
 
 typedef struct {
     int speed, dist, gear, gears, rpm, launch, boost, nitro, time;
@@ -60,9 +66,75 @@ static const int ratio[7] = {150, 100, 72, 56, 46, 39, 34};
 static const int power[7] = {150, 110, 80, 60, 45, 34, 27};
 
 static u16 *fb;
-static int money = 50, car = 0, raceDist = 0, diff = 1, best[3];
+static int money = 50, car = 0, slots = 5, raceDist = 0, diff = 1, best[3];
 static bool hasCar[CARS] = {true};
 static u8 owned[CARS][PARTS], fitted[CARS][PARTS];  // stage 0-3, per car
+static bool canSave = false;
+static const char *popup = "";
+static int popTime = 0;
+
+typedef struct {
+    u32 magic;
+    int money, car, slots, best[3];
+    bool hasCar[CARS];
+    u8 owned[CARS][PARTS], fitted[CARS][PARTS];
+} Save;
+
+static void showPopup(const char *text) {
+    popup = text;
+    popTime = 120;  // 2 seconds
+}
+
+static void saveGame(void) {
+    if (!canSave) return;
+    Save s = {0};
+    s.magic = MAGIC;
+    s.money = money;
+    s.car = car;
+    s.slots = slots;
+    memcpy(s.best, best, sizeof best);
+    memcpy(s.hasCar, hasCar, sizeof hasCar);
+    memcpy(s.owned, owned, sizeof owned);
+    memcpy(s.fitted, fitted, sizeof fitted);
+
+    // write a temporary file first so a bad write keeps the old save
+    FILE *f = fopen(TEMP_FILE, "wb");
+    if (!f) { showPopup("Save failed!"); return; }
+    bool ok = fwrite(&s, sizeof s, 1, f) == 1;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) { showPopup("Save failed!"); return; }
+    remove(SAVE_FILE);
+    if (rename(TEMP_FILE, SAVE_FILE) != 0) showPopup("Save failed!");
+}
+
+static void loadGame(void) {
+    canSave = fatInitDefault();
+    if (!canSave) return;
+    mkdir("/car-saves", 0777);  // does nothing if it already exists
+
+    FILE *f = fopen(SAVE_FILE, "rb");
+    if (!f) f = fopen(TEMP_FILE, "rb");
+    if (!f) return;  // new player
+    Save s;
+    bool ok = fread(&s, sizeof s, 1, f) == 1;
+    fclose(f);
+    if (!ok || s.magic != MAGIC || s.car < 0 || s.car >= CARS ||
+        s.slots < 5 || s.slots > CARS) return;
+
+    money = s.money;
+    car = s.car;
+    slots = s.slots;
+    memcpy(best, s.best, sizeof best);
+    memcpy(hasCar, s.hasCar, sizeof hasCar);
+    memcpy(owned, s.owned, sizeof owned);
+    memcpy(fitted, s.fitted, sizeof fitted);
+}
+
+static int carCount(void) {
+    int n = 0;
+    for (int i = 0; i < CARS; i++) n += hasCar[i];
+    return n;
+}
 
 static int pullBonus(void) {
     int total = 0;
@@ -139,6 +211,7 @@ static void titleText(int choice) {
     for (int i = 0; i < 4; i++)
         iprintf("\x1b[%d;9H%s %s", 3 + i * 5, choice == i ? ">>" : "  ", item[i]);
     iprintf("\x1b[22;2HMoney: $%d", money);
+    if (!canSave) iprintf("\x1b[23;2HSaving unavailable!");
 }
 
 static void setupText(int row) {
@@ -154,7 +227,6 @@ static void setupText(int row) {
     iprintf("\x1b[22;1HB or tap bottom: back");
 }
 
-// parts list for garage and parts shop
 static void partText(bool shop, int sel) {
     consoleClear();
     iprintf("\x1b[0;1H%s", model[car].name);
@@ -176,6 +248,8 @@ static void partText(bool shop, int sel) {
                 8000 * gearing() / 100 / ratio[gearCount() - 1]);
         iprintf("\x1b[20;1HA/tap twice: change stage");
         iprintf("\x1b[21;1HL/R: switch car");
+        if (car != 0)
+            iprintf("\x1b[22;1HSELECT+X: sell for $%d", model[car].price / 2);
     }
     iprintf("\x1b[23;1HB or tap bottom: back");
 }
@@ -192,8 +266,10 @@ static void carText(int sel) {
         else iprintf("\x1b[%d;20H$%d", y, model[i].price);
     }
     iprintf("\x1b[15;1HPage %d/2  (Left/Right)", sel / 10 + 1);
+    iprintf("\x1b[16;1HSlots used: %d/%d", carCount(), slots);
     iprintf("\x1b[17;1HPull: %d", model[sel].pwr);
     iprintf("\x1b[18;1HTop speed: %d km/h", 8000 * model[sel].top / 100 / ratio[4]);
+    if (slots < CARS) iprintf("\x1b[19;1HY / tap here: +1 slot $%d", SLOT_PRICE);
     iprintf("\x1b[20;1HA / tap twice: buy or drive");
     iprintf("\x1b[23;1HB or tap bottom: back");
 }
@@ -205,6 +281,7 @@ static void menu(int bg) {
 
     while (1) {
         swiWaitForVBlank();
+        if (popTime > 0 && --popTime == 0) redraw = true;
         if (redraw) {
             bgSetMapBase(bg, 0);
             fb = (u16*)BG_BMP_RAM(0);
@@ -213,6 +290,7 @@ static void menu(int bg) {
             else if (screen == 2) { roomArt("PARTS", 70, car); partText(true, sel); }
             else if (screen == 3) { roomArt("RACE", 82, car); setupText(row); }
             else { roomArt("CARS", 82, sel); carText(sel); }
+            if (popTime > 0) iprintf("\x1b[2;1H%s", popup);
             redraw = false;
         }
 
@@ -229,13 +307,18 @@ static void menu(int bg) {
             int pick = -1;
             if (down & (KEY_A | KEY_START)) pick = choice;
             if ((down & KEY_TOUCH) && t.py >= 8 && t.py < 168) pick = (t.py - 8) / 40;
-            if (pick == 0) { screen = 3; row = 2; }
-            else if (pick > 0) { screen = pick == 3 ? 4 : pick; sel = pick == 3 ? car : 0; }
+            if (pick == 0) { screen = 3; row = 2; popTime = 0; }
+            else if (pick > 0) {
+                screen = pick == 3 ? 4 : pick;
+                sel = pick == 3 ? car : 0;
+                popTime = 0;
+            }
             continue;
         }
 
         if ((down & KEY_B) || ((down & KEY_TOUCH) && t.py >= 176)) {
             screen = 0;
+            popTime = 0;
             continue;
         }
 
@@ -257,7 +340,7 @@ static void menu(int bg) {
         }
 
         int count = screen == 4 ? CARS : PARTS;
-        bool use = down & KEY_A;
+        bool use = down & KEY_A, changed = false;
         if (down & KEY_UP) sel = (sel + count - 1) % count;
         if (down & KEY_DOWN) sel = (sel + 1) % count;
         if (down & KEY_TOUCH) {
@@ -271,27 +354,65 @@ static void menu(int bg) {
 
         if (screen == 4) {
             if (down & (KEY_LEFT | KEY_RIGHT)) sel = (sel + 10) % CARS;
+            bool wantSlot = (down & KEY_Y) || ((down & KEY_TOUCH) && t.py >= 152 && t.py < 160);
+            if (wantSlot && slots < CARS) {
+                if (money < SLOT_PRICE) showPopup("You don't have enough money!");
+                else {
+                    money -= SLOT_PRICE;
+                    slots++;
+                    changed = true;
+                }
+            }
             if (use) {
-                if (!hasCar[sel] && money >= model[sel].price) {
+                if (hasCar[sel]) {
+                    car = sel;
+                    changed = true;
+                } else if (carCount() >= slots) {
+                    showPopup("You don't have enough slots!");
+                } else if (money < model[sel].price) {
+                    showPopup("You don't have enough money!");
+                } else {
                     money -= model[sel].price;
                     hasCar[sel] = true;
+                    car = sel;
+                    changed = true;
                 }
-                if (hasCar[sel]) car = sel;
             }
         } else if (screen == 2) {
             int s = owned[car][sel];
-            if (use && s < 3 && money >= partCost[sel] * stageMult[s]) {
-                money -= partCost[sel] * stageMult[s];
-                owned[car][sel] = s + 1;
-                fitted[car][sel] = s + 1;  // new parts go straight on
+            if (use && s < 3) {
+                int cost = partCost[sel] * stageMult[s];
+                if (money < cost) showPopup("You don't have enough money!");
+                else {
+                    money -= cost;
+                    owned[car][sel] = s + 1;
+                    fitted[car][sel] = s + 1;
+                    changed = true;
+                }
             }
         } else {
-            if (use) fitted[car][sel] = (fitted[car][sel] + 1) % (owned[car][sel] + 1);
+            if (use && owned[car][sel]) {
+                fitted[car][sel] = (fitted[car][sel] + 1) % (owned[car][sel] + 1);
+                changed = true;
+            }
             int step = (down & KEY_R) ? 1 : (down & KEY_L) ? CARS - 1 : 0;
-            if (step)
+            if (step) {
                 do car = (car + step) % CARS; while (!hasCar[car]);
+                changed = true;
+            }
+            if ((down & KEY_X) && (keysHeld() & KEY_SELECT) && car != 0) {
+                money += model[car].price / 2;
+                hasCar[car] = false;
+                memset(owned[car], 0, sizeof owned[car]);
+                memset(fitted[car], 0, sizeof fitted[car]);
+                car = 0;
+                showPopup("Car sold!");
+                changed = true;
+            }
         }
+        if (changed) saveGame();
     }
+    popTime = 0;
     consoleClear();
 }
 
@@ -334,6 +455,7 @@ int main(void) {
     vramSetBankB(VRAM_B_MAIN_BG_0x06020000);
     int bg = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
     consoleDemoInit();
+    loadGame();
 
     Car me, ai;
     int count = 0, frame = 0, page = 0, finish = 0;
@@ -354,7 +476,7 @@ int main(void) {
 
         if (restart || (down & KEY_START)) {
             resetCar(&me, gearCount(), gearing());
-            resetCar(&ai, diff < 2 ? 5 : 6, model[car].top);  // rival: same model
+            resetCar(&ai, diff < 2 ? 5 : 6, model[car].top);
             me.nitro = 90 + 45 * fitted[car][NITRO];
             finish = meters[raceDist] * METER;
             count = 180;
@@ -390,6 +512,7 @@ int main(void) {
             if (racing && me.time) {
                 if (!best[raceDist] || me.time < best[raceDist]) best[raceDist] = me.time;
                 if (!ai.time) money += reward[diff];
+                saveGame();
             }
             if (ai.rpm > 6500 && ai.gear < ai.gears - 1) ai.gear++;
             stepCar(&ai, frame > aiDelay[diff], diff == 3 && ai.gear > 0,
