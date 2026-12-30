@@ -10,7 +10,8 @@ Pixel Car Racer and is only an unofficial remake/port of the game.
 
 WHAT IT RUNS ON -- RedLine DS can run on the DS family of consoles, consisting of the DS, DS lite, DSi, the 2DS,
 New 2DS XL/LL, 3DS, 3DS XL/LL, New 3DS, and New 3DS XL/LL. You can also run it on a virtual environment on a
-computer or mobile.
+computer or mobile. For real hardware, I recommend running it on an SD with nds-bootstrap, as that is what I tested it
+on.
 
 NOTES -- This is not trying to be another piece of AI slop on the internet, and I do not intend to make any kind of AI
 slop on GitHub or other platforms, this project is me using AI for the sake of making a port/remake of a game
