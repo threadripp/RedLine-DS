@@ -1,5 +1,6 @@
 #include <nds.h>
 #include <stdio.h>
+#include <string.h>
 
 #define COL(r,g,b) (RGB15(r,g,b) | BIT(15))
 #define FINISH (402 * 55296)   // quarter mile in distance units
@@ -27,12 +28,127 @@ static void rect(int x, int y, int w, int h, u16 c) {
         dmaFillHalfWords(c, fb + j * 256 + x, w * 2);
 }
 
-static void drawCar(int x, int y, u16 body) {
-    rect(x, y + 8, 48, 10, body);
-    rect(x + 12, y, 22, 8, body);
-    rect(x + 16, y + 2, 14, 6, COL(18,26,31));  // window
-    rect(x + 5, y + 14, 10, 8, COL(2,2,2));     // wheels
-    rect(x + 33, y + 14, 10, 8, COL(2,2,2));
+static void drawCar(int x, int y, int s, u16 body) {
+    rect(x, y + 8*s, 48*s, 10*s, body);
+    rect(x + 12*s, y, 22*s, 8*s, body);
+    rect(x + 16*s, y + 2*s, 14*s, 6*s, COL(18,26,31));     // window
+    rect(x + 46*s, y + 9*s, 2*s, 3*s, COL(31,31,20));      // headlight
+    rect(x + 5*s, y + 14*s, 10*s, 8*s, COL(2,2,2));        // wheels
+    rect(x + 33*s, y + 14*s, 10*s, 8*s, COL(2,2,2));
+    rect(x + 8*s, y + 16*s, 4*s, 4*s, COL(20,20,20));      // rims
+    rect(x + 36*s, y + 16*s, 4*s, 4*s, COL(20,20,20));
+}
+
+// big pixel letters, only the ones we need
+static void bigText(int x, int y, int s, const char *text, u16 c) {
+    static const char letters[] = "ADEGILNRS";
+    static const u8 font[9][7] = {
+        {14,17,17,31,17,17,17},  // A
+        {30,17,17,17,17,17,30},  // D
+        {31,16,16,30,16,16,31},  // E
+        {14,17,16,23,17,17,14},  // G
+        {31, 4, 4, 4, 4, 4,31},  // I
+        {16,16,16,16,16,16,31},  // L
+        {17,25,21,19,17,17,17},  // N
+        {30,17,17,30,20,18,17},  // R
+        {15,16,16,14, 1, 1,30},  // S
+    };
+    for (; *text; text++, x += 6*s) {
+        const char *p = strchr(letters, *text);
+        if (!p) continue;  // spaces
+        for (int row = 0; row < 7; row++)
+            for (int col = 0; col < 5; col++)
+                if (font[p - letters][row] & (16 >> col))
+                    rect(x + col*s, y + row*s, s, s, c);
+    }
+}
+
+static void background(void) {
+    rect(0, 0, 256, 110, COL(12,20,31));
+    rect(0, 110, 256, 82, COL(8,8,9));
+}
+
+static void titleArt(void) {
+    rect(0, 0, 256, 120, COL(3,2,9));       // night sky
+    rect(0, 100, 256, 20, COL(12,4,12));    // sunset glow
+    for (int i = 0; i < 30; i++)            // stars
+        rect((i * 73) % 256, (i * 37) % 90, 1, 1, COL(31,31,31));
+    rect(0, 120, 256, 72, COL(6,6,7));      // road
+    for (int x = 0; x < 256; x += 48)
+        rect(x, 170, 24, 3, COL(31,28,0));
+    bigText(27, 19, 5, "REDLINE", COL(0,0,0));
+    bigText(24, 16, 5, "REDLINE", COL(31,4,4));
+    bigText(108, 62, 4, "DS", COL(31,31,31));
+    drawCar(80, 124, 2, COL(28,4,4));
+}
+
+static void garageArt(void) {
+    rect(0, 0, 256, 140, COL(9,9,11));      // wall
+    rect(0, 140, 256, 52, COL(5,5,5));      // floor
+    bigText(58, 16, 4, "GARAGE", COL(31,24,0));
+    drawCar(56, 82, 3, COL(28,4,4));
+}
+
+static void titleText(int choice) {
+    consoleClear();
+    iprintf("\x1b[5;10H%s RACE %s", choice == 0 ? ">>" : "  ", choice == 0 ? "<<" : "");
+    iprintf("\x1b[13;9H%s GARAGE %s", choice == 1 ? ">>" : "  ", choice == 1 ? "<<" : "");
+    iprintf("\x1b[21;2HTouch, or Up/Down and A");
+}
+
+static void garageText(int best) {
+    consoleClear();
+    iprintf("\x1b[1;1HCAR: Starter Coupe");
+    iprintf("\x1b[3;1HRedline:     8000 RPM");
+    iprintf("\x1b[4;1HShift zone:  6800-7600");
+    iprintf("\x1b[5;1HLaunch zone: 4000-5500");
+    iprintf("\x1b[6;1HNitro:       1.5 seconds");
+    iprintf("\x1b[8;1HGEAR   PULL   MAX KM/H");
+    for (int i = 0; i < 5; i++)
+        iprintf("\x1b[%d;1H %d     %3d     %3d", 9 + i, i + 1,
+                power[i], 8000 / ratio[i]);
+    if (best)
+        iprintf("\x1b[16;1HBest time: %d.%02d s", best / 60, (best % 60) * 100 / 60);
+    else
+        iprintf("\x1b[16;1HBest time: --");
+    iprintf("\x1b[21;6HB or tap here: back");
+}
+
+// returns when the player picks RACE
+static void menu(int bg, int best) {
+    int choice = 0;
+    bool garage = false, redraw = true;
+
+    while (1) {
+        swiWaitForVBlank();
+        if (redraw) {
+            bgSetMapBase(bg, 0);
+            fb = (u16*)BG_BMP_RAM(0);
+            if (garage) { garageArt(); garageText(best); }
+            else { titleArt(); titleText(choice); }
+            redraw = false;
+        }
+
+        scanKeys();
+        int down = keysDown();
+        touchPosition t = {0};
+        if (down & KEY_TOUCH) touchRead(&t);
+
+        if (garage) {
+            if ((down & KEY_B) || ((down & KEY_TOUCH) && t.py >= 152)) {
+                garage = false;
+                redraw = true;
+            }
+        } else {
+            if (down & (KEY_UP | KEY_DOWN)) { choice ^= 1; redraw = true; }
+            int pick = -1;
+            if (down & (KEY_A | KEY_START)) pick = choice;
+            if (down & KEY_TOUCH) pick = t.py < 96 ? 0 : 1;
+            if (pick == 0) break;
+            if (pick == 1) { garage = true; redraw = true; }
+        }
+    }
+    consoleClear();
 }
 
 static void resetCar(Car *c) {
@@ -64,36 +180,6 @@ static void stepCar(Car *c, bool gas, bool nos, int frame) {
     if (!c->time && c->dist >= FINISH) c->time = frame;
 }
 
-static void menu(int bg) {
-    // top screen: title art
-    bgSetMapBase(bg, 0);
-    fb = bgGetGfxPtr(bg);
-    rect(0, 0, 256, 110, COL(12,20,31));
-    rect(0, 110, 256, 82, COL(8,8,9));
-    rect(0, 148, 256, 3, COL(31,31,31));
-    drawCar(104, 126, COL(28,4,4));
-
-    // bottom screen: title and button
-    consoleClear();
-    iprintf("\x1b[4;11HREDLINE DS");
-    iprintf("\x1b[10;10H+----------+");
-    iprintf("\x1b[11;10H|  START   |");
-    iprintf("\x1b[12;10H+----------+");
-
-    while (1) {
-        swiWaitForVBlank();
-        scanKeys();
-        int down = keysDown();
-        if (down & KEY_START) break;
-        if (down & KEY_TOUCH) {
-            touchPosition t;
-            touchRead(&t);
-            if (t.px >= 80 && t.px < 176 && t.py >= 80 && t.py < 104) break;
-        }
-    }
-    consoleClear();
-}
-
 int main(void) {
     videoSetMode(MODE_5_2D);
     vramSetBankA(VRAM_A_MAIN_BG_0x06000000);
@@ -102,23 +188,29 @@ int main(void) {
     consoleDemoInit();  // text on the bottom screen
 
     Car me, ai;
-    resetCar(&me);
-    resetCar(&ai);
-    int count = 180, frame = 0, page = 0;
-    const char *msg = "Hold A to rev!";
-
-    menu(bg);
+    int count = 0, frame = 0, page = 0, best = 0;
+    bool inMenu = true, restart = false;
+    const char *msg = "";
 
     while (1) {
+        if (inMenu) {
+            menu(bg, best);
+            inMenu = false;
+            restart = true;
+            page = 0;
+        }
+
         scanKeys();
         int down = keysDown(), held = keysHeld();
+        if (down & KEY_SELECT) { inMenu = true; continue; }
 
-        if (down & KEY_START) {
+        if (restart || (down & KEY_START)) {
             resetCar(&me);
             resetCar(&ai);
             count = 180;
             frame = 0;
             msg = "Hold A to rev!";
+            restart = false;
             consoleClear();
         }
 
@@ -144,18 +236,19 @@ int main(void) {
                 }
                 me.gear++;
             }
+            bool racing = !me.time;
             stepCar(&me, held & KEY_A, held & KEY_Y, frame);
+            if (racing && me.time && (!best || me.time < best)) best = me.time;
             if (ai.rpm > 6500 && ai.gear < 4) ai.gear++;
             stepCar(&ai, frame > 15, false, frame);
         }
 
-        // draw into the hidden page
+        // show the finished page, draw on the other one
         swiWaitForVBlank();
-        bgSetMapBase(bg, page ? 8 : 0);  // show the finished page
+        bgSetMapBase(bg, page ? 8 : 0);
         page ^= 1;
-        fb = (u16*)BG_BMP_RAM(page ? 8 : 0);  // draw on the other one
-        rect(0, 0, 256, 110, COL(12,20,31));
-        rect(0, 110, 256, 82, COL(8,8,9));
+        fb = (u16*)BG_BMP_RAM(page ? 8 : 0);
+        background();
         int scroll = (me.dist / 7000) % 64;
         for (int x = -scroll; x < 256; x += 64) {
             rect(x, 148, 32, 3, COL(31,31,31));
@@ -163,8 +256,8 @@ int main(void) {
         }
         int finishX = 88 + (FINISH - me.dist) / 6912;
         if (finishX < 256) rect(finishX, 110, 6, 82, COL(31,31,31));
-        drawCar(40 + (ai.dist - me.dist) / 6912, 120, COL(4,8,28));
-        drawCar(40, 160, COL(28,4,4));
+        drawCar(40 + (ai.dist - me.dist) / 6912, 120, 1, COL(4,8,28));
+        drawCar(40, 160, 1, COL(28,4,4));
 
         // tachometer, green = shift zone
         rect(8, 8, 160, 8, COL(3,3,3));
@@ -177,7 +270,7 @@ int main(void) {
                 rect(100 + i * 22, 40, 16, 16, COL(31,8,0));
 
         iprintf("\x1b[1;1HA: gas  R: shift  Y: nitro");
-        iprintf("\x1b[2;1HSTART: restart");
+        iprintf("\x1b[2;1HSTART: restart  SELECT: menu");
         iprintf("\x1b[5;1HRPM:   %5d", me.rpm);
         iprintf("\x1b[6;1HSPEED: %5d km/h", me.speed >> 8);
         iprintf("\x1b[7;1HGEAR:  %5d", me.gear + 1);
