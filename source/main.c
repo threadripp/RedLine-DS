@@ -3,30 +3,42 @@
 #include <string.h>
 
 #define COL(r,g,b) (RGB15(r,g,b) | BIT(15))
-#define FINISH (402 * 55296)   // quarter mile in distance units
-#define PARTS 5
+#define METER 55296   // distance units per meter
+#define PARTS 8
 
 typedef struct {
     int speed;   // km/h * 256
     int dist;
-    int gear;    // 0-4
+    int gear;    // 0-5
+    int gears;   // 5 or 6
     int rpm;
-    int launch;  // rpm held by the clutch at the start
-    int boost;   // frames of perfect-shift boost
-    int nitro;   // frames of nitrous left
+    int launch;
+    int boost;
+    int nitro;
     int time;    // finish time in frames, 0 = still racing
 } Car;
 
-enum { TIRES, NITRO, LIGHT, TURBO, ENGINE };
-static const char *partName[PARTS] = {"Sport tires", "Big nitro", "Light body", "Turbo", "Race engine"};
-static const char *partInfo[PARTS] = {"longer launch boost", "double nitro", "+10% pull", "+20% pull", "+25% pull"};
-static const int price[PARTS] = {20, 40, 60, 60, 80};
-static const int pull[PARTS] = {0, 0, 10, 20, 25};
+enum { TIRES, EXHAUST, INTAKE, NITRO, LIGHT, TURBO, GEARBOX, ENGINE };
+static const char *partName[PARTS] = {"Sport tires", "Exhaust", "Air intake", "Big nitro",
+    "Light body", "Turbo", "6-speed box", "Race engine"};
+static const char *partInfo[PARTS] = {"longer launch boost", "+5% pull", "+5% pull",
+    "double nitro", "+10% pull", "+20% pull", "higher top speed", "+25% pull"};
+static const int price[PARTS] = {50, 60, 60, 90, 130, 180, 200, 250};
+static const int pull[PARTS]  = { 0,  5,  5,  0,  10,  20,   0,  25};
 
-static const int ratio[5] = {150, 100, 72, 56, 46};  // rpm per km/h
-static const int power[5] = {150, 110, 80, 60, 45};
+static const char *distName[3] = {"1/4 mile", "1/2 mile", "1 mile"};
+static const int meters[3] = {402, 805, 1609};
+
+static const char *diffName[4] = {"Easy", "Medium", "Hard", "Insane"};
+static const int reward[4]  = {10, 20, 30, 40};
+static const int aiPull[4]  = {-25, 0, 25, 50};
+static const int aiDelay[4] = {30, 15, 8, 2};    // reaction time in frames
+static const int aiGears[4] = {5, 5, 6, 6};
+
+static const int ratio[6] = {150, 100, 72, 56, 46, 39};  // rpm per km/h
+static const int power[6] = {150, 110, 80, 60, 45, 34};
 static u16 *fb;
-static int money = 0, best = 0;
+static int money = 0, raceDist = 0, diff = 1, best[3];
 static bool owned[PARTS], fitted[PARTS];
 
 static int pullBonus(void) {
@@ -56,9 +68,10 @@ static void drawCar(int x, int y, int s, u16 body) {
 }
 
 static void bigText(int x, int y, int s, const char *text, u16 c) {
-    static const char letters[] = "ADEGHILNOPRS";
-    static const u8 font[12][7] = {
+    static const char letters[] = "ACDEGHILNOPRS";
+    static const u8 font[13][7] = {
         {14,17,17,31,17,17,17},  // A
+        {14,17,16,16,16,17,14},  // C
         {30,17,17,17,17,17,30},  // D
         {31,16,16,30,16,16,31},  // E
         {14,17,16,23,17,17,14},  // G
@@ -110,32 +123,43 @@ static void titleText(int choice) {
     iprintf("\x1b[22;2HTouch, or Up/Down and A");
 }
 
-static void listText(bool shop, int sel) {
+static void setupText(int row) {
     consoleClear();
-    iprintf("\x1b[0;1H%s        Money: $%d", shop ? "SHOP  " : "GARAGE", money);
-    if (!shop) {
-        iprintf("\x1b[2;1HPull: +%d%%  Nitro: %s s", pullBonus(), fitted[NITRO] ? "3.0" : "1.5");
-        if (best)
-            iprintf("\x1b[3;1HBest time: %d.%02d s", best / 60, (best % 60) * 100 / 60);
-    }
-    for (int i = 0; i < PARTS; i++) {
-        iprintf("\x1b[%d;0H%c %s", 5 + i * 2, sel == i ? '>' : ' ', partName[i]);
-        if (shop) {
-            if (owned[i]) iprintf("\x1b[%d;24HOWNED", 5 + i * 2);
-            else iprintf("\x1b[%d;24H$%d", 5 + i * 2, price[i]);
-        } else {
-            iprintf("\x1b[%d;20H%s", 5 + i * 2,
-                    fitted[i] ? "[FITTED]" : owned[i] ? "[OFF]" : "--");
-        }
-    }
-    iprintf("\x1b[17;1H%s", partInfo[sel]);
-    iprintf("\x1b[19;1HA/tap: %s", shop ? "buy" : "fit or remove");
+    iprintf("\x1b[1;1HRACE SETUP     Money: $%d", money);
+    iprintf("\x1b[5;1H%c Distance:   < %s >", row == 0 ? '>' : ' ', distName[raceDist]);
+    iprintf("\x1b[10;1H%c Difficulty: < %s >", row == 1 ? '>' : ' ', diffName[diff]);
+    iprintf("\x1b[15;11H%s GO!", row == 2 ? ">>" : "  ");
+    iprintf("\x1b[18;1HWin prize: $%d", reward[diff]);
+    if (best[raceDist])
+        iprintf("\x1b[19;1HBest time: %d.%02d s", best[raceDist] / 60,
+                (best[raceDist] % 60) * 100 / 60);
     iprintf("\x1b[22;1HB or tap here: back");
 }
 
-// returns when the player picks RACE
+static void listText(bool shop, int sel) {
+    consoleClear();
+    iprintf("\x1b[0;1H%s        Money: $%d", shop ? "SHOP  " : "GARAGE", money);
+    if (!shop)
+        iprintf("\x1b[1;1HPull +%d%%  Nitro %ss  %d gears", pullBonus(),
+                fitted[NITRO] ? "3" : "1.5", fitted[GEARBOX] ? 6 : 5);
+    for (int i = 0; i < PARTS; i++) {
+        int y = 3 + i * 2;
+        iprintf("\x1b[%d;0H%c %s", y, sel == i ? '>' : ' ', partName[i]);
+        if (shop) {
+            if (owned[i]) iprintf("\x1b[%d;24HOWNED", y);
+            else iprintf("\x1b[%d;24H$%d", y, price[i]);
+        } else {
+            iprintf("\x1b[%d;20H%s", y, fitted[i] ? "[FITTED]" : owned[i] ? "[OFF]" : "--");
+        }
+    }
+    iprintf("\x1b[19;1H%s", partInfo[sel]);
+    iprintf("\x1b[20;1HA/tap: %s", shop ? "buy" : "fit or remove");
+    iprintf("\x1b[22;1HB or tap here: back");
+}
+
+// returns when the player starts a race
 static void menu(int bg) {
-    int choice = 0, sel = 0, screen = 0;  // 0 title, 1 garage, 2 shop
+    int choice = 0, sel = 0, row = 2, screen = 0;  // 0 title, 1 garage, 2 shop, 3 setup
     bool redraw = true;
 
     while (1) {
@@ -144,35 +168,58 @@ static void menu(int bg) {
             bgSetMapBase(bg, 0);
             fb = (u16*)BG_BMP_RAM(0);
             if (screen == 0) { titleArt(); titleText(choice); }
-            else {
-                if (screen == 1) roomArt("GARAGE", 58);
-                else roomArt("SHOP", 82);
-                listText(screen == 2, sel);
-            }
+            else if (screen == 1) { roomArt("GARAGE", 58); listText(false, sel); }
+            else if (screen == 2) { roomArt("SHOP", 82); listText(true, sel); }
+            else { roomArt("RACE", 82); setupText(row); }
             redraw = false;
         }
 
         scanKeys();
         int down = keysDown();
+        if (!down) continue;
         touchPosition t = {0};
         if (down & KEY_TOUCH) touchRead(&t);
 
         if (screen == 0) {
-            if (down & KEY_UP) { choice = (choice + 2) % 3; redraw = true; }
-            if (down & KEY_DOWN) { choice = (choice + 1) % 3; redraw = true; }
+            if (down & KEY_UP) choice = (choice + 2) % 3;
+            if (down & KEY_DOWN) choice = (choice + 1) % 3;
             int pick = -1;
             if (down & (KEY_A | KEY_START)) pick = choice;
             if ((down & KEY_TOUCH) && t.py < 160)
                 pick = t.py < 64 ? 0 : t.py < 112 ? 1 : 2;
-            if (pick == 0) break;
-            if (pick > 0) { screen = pick; sel = 0; redraw = true; }
+            if (pick == 0) { screen = 3; row = 2; }
+            else if (pick > 0) { screen = pick; sel = 0; }
+            redraw = true;
+            continue;
+        }
+
+        if ((down & KEY_B) || ((down & KEY_TOUCH) && t.py >= 168)) {
+            screen = 0;
+            redraw = true;
+            continue;
+        }
+
+        if (screen == 3) {
+            if (down & KEY_UP) row = (row + 2) % 3;
+            if (down & KEY_DOWN) row = (row + 1) % 3;
+            int step = (down & KEY_RIGHT) ? 1 : (down & KEY_LEFT) ? -1 : 0;
+            bool go = (down & KEY_START) || ((down & KEY_A) && row == 2);
+            if ((down & KEY_A) && row < 2) step = 1;
+            if ((down & KEY_TOUCH) && t.py >= 24 && t.py < 152) {
+                if (t.py < 64) { row = 0; step = 1; }
+                else if (t.py < 104) { row = 1; step = 1; }
+                else go = true;
+            }
+            if (go) break;
+            if (row == 0) raceDist = (raceDist + step + 3) % 3;
+            if (row == 1) diff = (diff + step + 4) % 4;
         } else {
             int use = -1;
-            if (down & KEY_UP) { sel = (sel + PARTS - 1) % PARTS; redraw = true; }
-            if (down & KEY_DOWN) { sel = (sel + 1) % PARTS; redraw = true; }
+            if (down & KEY_UP) sel = (sel + PARTS - 1) % PARTS;
+            if (down & KEY_DOWN) sel = (sel + 1) % PARTS;
             if (down & KEY_A) use = sel;
-            if ((down & KEY_TOUCH) && t.py >= 40 && t.py < 120)
-                use = sel = (t.py - 40) / 16;
+            if ((down & KEY_TOUCH) && t.py >= 24 && t.py < 152)
+                use = sel = (t.py - 24) / 16;
 
             if (use >= 0) {
                 if (screen == 2) {
@@ -183,24 +230,21 @@ static void menu(int bg) {
                 } else if (owned[use]) {
                     fitted[use] = !fitted[use];
                 }
-                redraw = true;
-            }
-            if ((down & KEY_B) || ((down & KEY_TOUCH) && t.py >= 168)) {
-                screen = 0;
-                redraw = true;
             }
         }
+        redraw = true;
     }
     consoleClear();
 }
 
-static void resetCar(Car *c) {
+static void resetCar(Car *c, int gears) {
     *c = (Car){0};
     c->rpm = 1000;
     c->nitro = 90;
+    c->gears = gears;
 }
 
-static void stepCar(Car *c, bool gas, bool nos, int bonus, int frame) {
+static void stepCar(Car *c, bool gas, bool nos, int bonus, int finish, int frame) {
     int rpm = (c->speed >> 8) * ratio[c->gear];
     if (c->gear == 0 && rpm < c->launch) rpm = c->launch;
     if (rpm < 1000) rpm = 1000;
@@ -221,7 +265,7 @@ static void stepCar(Car *c, bool gas, bool nos, int bonus, int frame) {
     if (c->boost > 0) c->boost--;
 
     c->dist += c->speed;
-    if (!c->time && c->dist >= FINISH) c->time = frame;
+    if (!c->time && c->dist >= finish) c->time = frame;
 }
 
 int main(void) {
@@ -232,7 +276,7 @@ int main(void) {
     consoleDemoInit();
 
     Car me, ai;
-    int count = 0, frame = 0, page = 0;
+    int count = 0, frame = 0, page = 0, finish = 0;
     bool inMenu = true, restart = false;
     const char *msg = "";
 
@@ -249,9 +293,10 @@ int main(void) {
         if (down & KEY_SELECT) { inMenu = true; continue; }
 
         if (restart || (down & KEY_START)) {
-            resetCar(&me);
-            resetCar(&ai);
+            resetCar(&me, fitted[GEARBOX] ? 6 : 5);
+            resetCar(&ai, aiGears[diff]);
             if (fitted[NITRO]) me.nitro = 180;
+            finish = meters[raceDist] * METER;
             count = 180;
             frame = 0;
             msg = "Hold A to rev!";
@@ -271,7 +316,7 @@ int main(void) {
             }
         } else {
             frame++;
-            if ((down & KEY_R) && me.gear < 4) {
+            if ((down & KEY_R) && me.gear < me.gears - 1) {
                 if (me.rpm >= 6800 && me.rpm <= 7600) {
                     me.boost = 30;
                     msg = "PERFECT SHIFT!";
@@ -281,13 +326,14 @@ int main(void) {
                 me.gear++;
             }
             bool racing = !me.time;
-            stepCar(&me, held & KEY_A, held & KEY_Y, pullBonus(), frame);
+            stepCar(&me, held & KEY_A, held & KEY_Y, pullBonus(), finish, frame);
             if (racing && me.time) {  // runs once per race
-                if (!best || me.time < best) best = me.time;
-                if (!ai.time) money += 20;
+                if (!best[raceDist] || me.time < best[raceDist]) best[raceDist] = me.time;
+                if (!ai.time) money += reward[diff];
             }
-            if (ai.rpm > 6500 && ai.gear < 4) ai.gear++;
-            stepCar(&ai, frame > 15, false, 0, frame);
+            if (ai.rpm > 6500 && ai.gear < ai.gears - 1) ai.gear++;
+            stepCar(&ai, frame > aiDelay[diff], diff == 3 && ai.gear > 0,
+                    aiPull[diff], finish, frame);
         }
 
         swiWaitForVBlank();
@@ -301,7 +347,7 @@ int main(void) {
             rect(x, 148, 32, 3, COL(31,31,31));
             rect(x + 20, 80, 8, 30, COL(5,14,5));
         }
-        int finishX = 88 + (FINISH - me.dist) / 6912;
+        int finishX = 88 + (finish - me.dist) / 6912;
         if (finishX < 256) rect(finishX, 110, 6, 82, COL(31,31,31));
         drawCar(40 + (ai.dist - me.dist) / 6912, 120, 1, COL(4,8,28));
         drawCar(40, 160, 1, COL(28,4,4));
@@ -316,15 +362,21 @@ int main(void) {
 
         iprintf("\x1b[1;1HA: gas  R: shift  Y: nitro");
         iprintf("\x1b[2;1HSTART: restart  SELECT: menu");
+        iprintf("\x1b[3;1H%s - %s", distName[raceDist], diffName[diff]);
         iprintf("\x1b[5;1HRPM:   %5d", me.rpm);
         iprintf("\x1b[6;1HSPEED: %5d km/h", me.speed >> 8);
         iprintf("\x1b[7;1HGEAR:  %5d", me.gear + 1);
         iprintf("\x1b[8;1HNITRO: %5d", me.nitro);
         iprintf("\x1b[10;1H%-28s", msg);
-        iprintf("\x1b[14;1HMONEY: $%d", money);
-        if (me.time)
-            iprintf("\x1b[12;1HTime: %d.%02d s  %s", me.time / 60,
-                    (me.time % 60) * 100 / 60,
-                    (!ai.time || me.time <= ai.time) ? "YOU WIN +$20" : "YOU LOSE");
+        int left = (finish - me.dist) / METER;
+        iprintf("\x1b[14;1HTO GO: %5d m", left > 0 ? left : 0);
+        iprintf("\x1b[15;1HMONEY: $%d", money);
+        if (me.time) {
+            iprintf("\x1b[12;1HTime: %d.%02d s", me.time / 60, (me.time % 60) * 100 / 60);
+            if (!ai.time || me.time <= ai.time)
+                iprintf("  YOU WIN +$%d", reward[diff]);
+            else
+                iprintf("  YOU LOSE");
+        }
     }
 }
